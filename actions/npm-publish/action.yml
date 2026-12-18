@@ -18,7 +18,7 @@ inputs:
     required: true
   enabled:
     description: >-
-      Pass `${{ vars.NPM_PUBLISH == 'true' }}`. Publishing stays off until the owner has created the packages and set
+      Pass the repository variable NPM_PUBLISH compared with 'true' (a `vars.NPM_PUBLISH == 'true'` expression). Publishing stays off until the owner has created the packages and set
       up their trusted publishers; without this guard a release would push to nuget.org and then fail here.
     required: false
     default: 'false'
