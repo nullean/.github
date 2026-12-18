@@ -118,15 +118,19 @@ test("SIGINT without a terminal is forwarded once, and the launcher waits for th
 });
 
 // A terminal needs a pty, which only python's standard library offers on both macOS and Linux.
-const python = spawnSync("python3", ["--version"]).error ? null : "python3";
+// SIGNALS_PYTHON names another interpreter, so a run can check what happens when there is none.
+const pythonName = process.env.SIGNALS_PYTHON || "python3";
+const python = spawnSync(pythonName, ["--version"]).error ? null : pythonName;
+class Skip extends Error {}
 for (const [mode, expected, why] of [
   ["group", "INT\nTERM\n", "Ctrl-C reaches the child through the process group, so the launcher must not add a second SIGINT"],
   ["pid", "TERM\n", "a SIGINT to the launcher alone, with a terminal, is not forwarded and the launcher stays alive"],
 ]) {
   test(`with a terminal, SIGINT to the ${mode} gives the child ${expected.split("\n").filter(Boolean).join(", ")}`, async () => {
     if (!python) {
-      console.log("  python3 is not installed: the terminal case is not tested");
-      return;
+      // Under CI a missing python3 is a failure: a green run must mean the terminal case ran.
+      assert.ok(!process.env.CI, `${pythonName} is missing and CI is set: the TTY path would go untested`);
+      throw new Skip(`${pythonName} missing, TTY path not tested`);
     }
     const dir = stateDir();
     const r = spawnSync(python, [ptyRun, dir, mode, ...command], { encoding: "utf8", timeout: 30000 });
@@ -140,18 +144,26 @@ for (const [mode, expected, why] of [
 
 (async () => {
   let failed = 0;
+  let skipped = 0;
   for (const [name, fn] of tests) {
     try {
       await fn();
       console.log(`ok   ${name}`);
     } catch (e) {
-      failed++;
-      console.log(`FAIL ${name}\n${e && e.stack ? e.stack : e}`);
+      if (e instanceof Skip) {
+        skipped++;
+        console.log(`SKIPPED ${name}: ${e.message}`);
+      } else {
+        failed++;
+        console.log(`FAIL ${name}\n${e && e.stack ? e.stack : e}`);
+      }
     } finally {
       for (const pid of started) if (alive(pid)) process.kill(pid, "SIGKILL");
       started.clear();
     }
   }
-  console.log(failed ? `signals: ${failed} of ${tests.length} failed` : `signals ok: ${tests.length} tests`);
-  process.exit(failed ? 1 : 0);
+  const passed = tests.length - failed - skipped;
+  console.log(`signals: ${tests.length} tests, ${passed} passed, ${failed} failed, ${skipped} skipped`);
+  // A skip is not a pass. Under CI the terminal tests must run, so a skip fails the run there too.
+  process.exit(failed || (skipped && process.env.CI) ? 1 : 0);
 })();
