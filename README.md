@@ -80,8 +80,16 @@ a re-run finishes a half-done release), and runs `npm publish --access public --
 the OIDC token, and only a composite action leaves that the caller's `ci.yml`. [docs/rollout.md](docs/rollout.md) has the
 one-time setup per package.
 
+The launcher starts the binary with an async `spawn` and forwards `SIGTERM` and `SIGHUP` to it, so a process manager,
+`kill <pid>`, `timeout` or a cancelled CI job stops the tool and what it started, and does not orphan them. It waits for the
+child and exits with the child's status (or 128 plus the signal number when a signal killed the child). A terminal's Ctrl-C
+already reaches the child through the process group, so the launcher forwards `SIGINT` only when none of stdin, stdout and
+stderr is a terminal. `SIGKILL` of the launcher cannot be handled and still orphans the child. On Windows the launcher
+forwards `SIGHUP` and `SIGBREAK`, and `kill()` terminates the child.
+
 `tests/npm/` and the `npm-actions` job in `self-check.yml` pack fake binaries, assert the tarballs and manifests, install
-and smoke them, and run the publish order against a fake npm.
+and smoke them, and run the publish order against a fake npm. The `npm-launcher-signals` job (Linux and macOS) checks the
+signal handling above against a long-lived fake tool, including a pseudo-terminal case for Ctrl-C.
 
 ## Files every repo carries (`template/`)
 
