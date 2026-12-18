@@ -1,0 +1,90 @@
+name: npm-pack
+description: >-
+  Pack a native CLI for npm: one platform package per native binary (<scope>/<tool>-<os>-<cpu>, with os, cpu and libc
+  set) and the launcher package <scope>/<tool>, which starts the binary of the platform npm installed. Stamps the
+  version into every package.json and runs `npm pack`. Needs node and npm on the PATH. Upload the .tgz files from
+  `output-path` as an artifact for npm-smoke and npm-publish.
+inputs:
+  tool:
+    description: The npm bin name and the package name stem, such as judy, silk or mermaider.
+    required: true
+  binary:
+    description: >-
+      The file name of the native binary in each RID's artifact folder, without .exe (judy, silk, Mermaider.Cli).
+      Windows RIDs add .exe.
+    required: true
+  version:
+    description: The version to stamp into every package.json, usually the MinVer version of the NuGet packages.
+    required: true
+  description:
+    description: The description of the launcher package.
+    required: true
+  scope:
+    description: The npm scope, with its @.
+    required: false
+    default: '@nullean'
+  artifacts-path:
+    description: >-
+      Folder holding one `<artifact-prefix><rid>` folder per RID, each with the binary: what actions/download-artifact
+      writes with `pattern: binary-cli-*` and `path: <artifacts-path>`. The RIDs are linux-x64, linux-arm64, win-x64,
+      win-arm64 and osx-arm64.
+    required: false
+    default: binaries
+  artifact-prefix:
+    description: The artifact name before the RID.
+    required: false
+    default: binary-cli-
+  output-path:
+    description: Folder that receives the .tgz files.
+    required: false
+    default: npm
+  require-all:
+    description: >-
+      `true` fails when any of the five RIDs has no binary. `false` packs without that platform package and leaves it
+      out of the launcher's optionalDependencies, for runs that do not build every platform.
+    required: false
+    default: 'true'
+  extra:
+    description: >-
+      Extra files that ride in a platform package next to the binary (in bin/), one `<rid>=<file name>` per line, such
+      as `linux-x64=libjudy.so`. The file comes from that RID's artifact folder. Empty adds nothing.
+    required: false
+    default: ''
+  readme:
+    description: Path of a README.md for the launcher package, relative to the workspace. Empty ships none.
+    required: false
+    default: ''
+  homepage:
+    description: The launcher package's homepage. Empty means the repository's GitHub page.
+    required: false
+    default: ''
+  license:
+    description: The SPDX license identifier of every package.
+    required: false
+    default: MIT
+  repository:
+    description: The owner/repo that the packages' repository field names. Empty means the calling repository.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Pack the npm packages
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        NPM_TOOL: ${{ inputs.tool }}
+        NPM_BINARY: ${{ inputs.binary }}
+        NPM_VERSION: ${{ inputs.version }}
+        NPM_DESCRIPTION: ${{ inputs.description }}
+        NPM_SCOPE: ${{ inputs.scope }}
+        NPM_ARTIFACTS: ${{ inputs.artifacts-path }}
+        NPM_ARTIFACT_PREFIX: ${{ inputs.artifact-prefix }}
+        NPM_OUT: ${{ inputs.output-path }}
+        NPM_REQUIRE_ALL: ${{ inputs.require-all }}
+        NPM_EXTRA: ${{ inputs.extra }}
+        NPM_README: ${{ inputs.readme }}
+        NPM_HOMEPAGE: ${{ inputs.homepage }}
+        NPM_LICENSE: ${{ inputs.license }}
+        NPM_REPOSITORY: ${{ inputs.repository || github.repository }}
+      run: bash "$ACTION_PATH/pack.sh"

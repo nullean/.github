@@ -1,0 +1,43 @@
+name: npm-publish
+description: >-
+  Publish the packed npm packages with npm trusted publishing and provenance: the platform packages first and the
+  launcher last, skipping any version the registry already has, so a re-run finishes a half-done release. A composite
+  action, so it runs in the caller's own job and the OIDC token names the caller's workflow (ci.yml), which is what
+  npm's trusted publisher for each package checks. The job needs `id-token: write`, node and npm 11.5.1 or newer on the
+  PATH, and no npm token. With `enabled` set to anything but `true` it publishes nothing and says so.
+inputs:
+  tool:
+    description: The npm bin name, as given to npm-pack.
+    required: true
+  scope:
+    description: The npm scope, with its @.
+    required: false
+    default: '@nullean'
+  packages-path:
+    description: Folder holding the .tgz files npm-pack wrote.
+    required: true
+  enabled:
+    description: >-
+      Pass the repository variable NPM_PUBLISH compared with 'true' (a `vars.NPM_PUBLISH == 'true'` expression). Publishing stays off until the owner has created the packages and set
+      up their trusted publishers; without this guard a release would push to nuget.org and then fail here.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: npm publishing is off
+      if: inputs.enabled != 'true'
+      shell: bash
+      run: echo "::notice::npm packages were packed but not published. Set the repository variable NPM_PUBLISH to true to publish them."
+
+    # The launcher depends on the platform packages, so it goes last: nobody can install a launcher whose binary is not
+    # there yet.
+    - name: Publish to npm
+      if: inputs.enabled == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        NPM_TOOL: ${{ inputs.tool }}
+        NPM_SCOPE: ${{ inputs.scope }}
+        NPM_PACKAGES: ${{ inputs.packages-path }}
+      run: bash "$ACTION_PATH/publish.sh"

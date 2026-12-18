@@ -42,3 +42,206 @@ jobs:
           zizmor --min-severity medium "$tmp/.github/workflows"
       - name: scripts parse on bash
         run: for s in scripts/*.sh; do bash -n "$s"; done
+
+  # The npm composite actions, run on fake binaries: pack, assert the tarballs and manifests, install and smoke through
+  # the launcher, and publish against a fake npm. tests/npm/assert.js holds the expected values.
+  npm-actions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      FIXTURE: ${{ github.workspace }}/tests/npm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lay out fake binaries
+        shell: bash
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          fx="$RUNNER_TEMP_DIR/fx"
+          "$FIXTURE/make-artifacts.sh" "$fx/all" Fake.Cli linux-x64 linux-arm64 win-x64 win-arm64 osx-arm64
+          "$FIXTURE/make-artifacts.sh" "$fx/some" Fake.Cli linux-x64 win-x64 win-arm64
+          "$FIXTURE/make-artifacts.sh" "$fx/winonly" Fake.Cli win-x64
+          "$FIXTURE/make-artifacts.sh" "$fx/extra" Fake.Cli linux-x64 win-x64
+          echo "fake shared library" > "$fx/extra/binary-cli-linux-x64/libfake.so"
+          echo "fake header" > "$fx/extra/binary-cli-linux-x64/fake.h"
+          echo "fake shared library" > "$fx/extra/binary-cli-win-x64/fake.dll"
+          echo "# Fixture" > "$fx/README.md"
+
+      # every platform, with a README
+      - name: Pack all five platforms
+        uses: ./actions/npm-pack
+        with:
+          tool: fakecli
+          binary: Fake.Cli
+          scope: '@nullean-fixture'
+          version: 1.2.3
+          description: A fixture CLI.
+          repository: nullean/fixture
+          artifacts-path: ${{ runner.temp }}/fx/all
+          output-path: ${{ runner.temp }}/out/all
+          readme: ${{ runner.temp }}/fx/README.md
+      - name: Assert the full pack
+        run: node "$FIXTURE/assert.js" "$RUNNER_TEMP/out/all" linux-x64,linux-arm64,win-x64,win-arm64,osx-arm64 --readme
+      - name: Smoke the full pack through the launcher
+        uses: ./actions/npm-smoke
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out/all
+          smoke-script: tests/npm/smoke.sh
+
+      # a run that builds only some platforms
+      - name: Pack three platforms without require-all
+        uses: ./actions/npm-pack
+        with:
+          tool: fakecli
+          binary: Fake.Cli
+          scope: '@nullean-fixture'
+          version: 1.2.3
+          description: A fixture CLI.
+          repository: nullean/fixture
+          artifacts-path: ${{ runner.temp }}/fx/some
+          output-path: ${{ runner.temp }}/out/some
+          require-all: 'false'
+      - name: Assert the partial pack
+        run: node "$FIXTURE/assert.js" "$RUNNER_TEMP/out/some" linux-x64,win-x64,win-arm64
+      - name: Smoke the partial pack
+        uses: ./actions/npm-smoke
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out/some
+          smoke-script: ${{ github.workspace }}/tests/npm/smoke.sh
+
+      - name: Pack three platforms with require-all (must fail)
+        id: strict
+        continue-on-error: true
+        uses: ./actions/npm-pack
+        with:
+          tool: fakecli
+          binary: Fake.Cli
+          scope: '@nullean-fixture'
+          version: 1.2.3
+          description: A fixture CLI.
+          repository: nullean/fixture
+          artifacts-path: ${{ runner.temp }}/fx/some
+          output-path: ${{ runner.temp }}/out/strict
+      - name: Assert that require-all failed the pack
+        env:
+          OUTCOME: ${{ steps.strict.outcome }}
+        run: '[ "$OUTCOME" = failure ]'
+
+      # a pack with no tarball for this runner (linux-x64)
+      - name: Pack win-x64 only
+        uses: ./actions/npm-pack
+        with:
+          tool: fakecli
+          binary: Fake.Cli
+          scope: '@nullean-fixture'
+          version: 1.2.3
+          description: A fixture CLI.
+          repository: nullean/fixture
+          artifacts-path: ${{ runner.temp }}/fx/winonly
+          output-path: ${{ runner.temp }}/out/winonly
+          require-all: 'false'
+      - name: Smoke with skip-if-missing (must pass)
+        uses: ./actions/npm-smoke
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out/winonly
+          smoke-script: tests/npm/smoke.sh
+          skip-if-missing: 'true'
+      - name: Smoke without skip-if-missing (must fail)
+        id: missing
+        continue-on-error: true
+        uses: ./actions/npm-smoke
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out/winonly
+          smoke-script: tests/npm/smoke.sh
+      - name: Assert that a missing platform failed the smoke
+        env:
+          OUTCOME: ${{ steps.missing.outcome }}
+        run: '[ "$OUTCOME" = failure ]'
+
+      # files that ride next to the binary, for a future native library
+      - name: Pack with extra files
+        uses: ./actions/npm-pack
+        with:
+          tool: fakecli
+          binary: Fake.Cli
+          scope: '@nullean-fixture'
+          version: 1.2.3
+          description: A fixture CLI.
+          repository: nullean/fixture
+          artifacts-path: ${{ runner.temp }}/fx/extra
+          output-path: ${{ runner.temp }}/out/extra
+          require-all: 'false'
+          extra: |
+            linux-x64=libfake.so
+            linux-x64=fake.h
+            # a comment, then a Windows library
+            win-x64=fake.dll
+      - name: Assert the extra files
+        run: node "$FIXTURE/assert.js" "$RUNNER_TEMP/out/extra" linux-x64,win-x64 --extra linux-x64=libfake.so,linux-x64=fake.h,win-x64=fake.dll
+      - name: Smoke the pack with extra files
+        uses: ./actions/npm-smoke
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out/extra
+          smoke-script: tests/npm/smoke.sh
+
+      # publishing, against a fake npm that is put on the PATH last, after the steps that need the real one
+      - name: Put a fake npm on the PATH
+        shell: bash
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          mkdir "$RUNNER_TEMP_DIR/shim"
+          cp "$FIXTURE/fake-npm.sh" "$RUNNER_TEMP_DIR/shim/npm"
+          echo "$RUNNER_TEMP_DIR/shim" >> "$GITHUB_PATH"
+      - name: Publish when disabled (publishes nothing)
+        uses: ./actions/npm-publish
+        env:
+          FAKE_NPM_LOG: ${{ runner.temp }}/off.log
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out/all
+          enabled: 'false'
+      - name: Publish when enabled (one version is already on the registry)
+        uses: ./actions/npm-publish
+        env:
+          FAKE_NPM_LOG: ${{ runner.temp }}/on.log
+          FAKE_NPM_EXISTING: '@nullean-fixture/fakecli-linux-x64@1.2.3'
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out/all
+          enabled: 'true'
+      - name: Assert the publish order and the skip
+        shell: bash
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          [ ! -e "$RUNNER_TEMP_DIR/off.log" ] || { echo "the disabled run touched npm"; exit 1; }
+          # platform packages first, the launcher last, and no publish for the version the registry has
+          expected="publish nullean-fixture-fakecli-darwin-arm64-1.2.3.tgz --access public --provenance
+          publish nullean-fixture-fakecli-linux-arm64-1.2.3.tgz --access public --provenance
+          publish nullean-fixture-fakecli-win32-arm64-1.2.3.tgz --access public --provenance
+          publish nullean-fixture-fakecli-win32-x64-1.2.3.tgz --access public --provenance
+          publish nullean-fixture-fakecli-1.2.3.tgz --access public --provenance"
+          expected="$(printf '%s\n' "$expected" | sed 's/^ *//')"
+          actual="$(grep '^publish ' "$RUNNER_TEMP_DIR/on.log")"
+          diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
+          [ "$(grep -c '^view ' "$RUNNER_TEMP_DIR/on.log")" -eq 6 ]

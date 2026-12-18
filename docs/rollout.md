@@ -93,6 +93,31 @@ What applying this template to proc and curb taught us, in the order the pull re
   produces.
 - HTML landing pages and docs sites are the maintainer's call per project: README work creates or changes none.
 
+## 6b. npm packages for a native CLI (label `enhancement`)
+
+For a repo that ships a native AOT CLI per RID (judy, silk, mermaider). Needs a `binary-cli-<rid>` artifact per RID from
+the AOT pack job (the raw binary, apart from the `.nupkg`) and a smoke script that takes the command to run the tool.
+
+- Add the `npm-pack`, `npm-smoke` and `npm-publish` steps from the README's example to `ci.yml`. They are **composite
+  actions, not a reusable workflow**: npm's trusted publisher checks the workflow file in the OIDC token, and a step of a
+  composite action runs in the caller's job, so the token names the caller's `ci.yml`. The publish step belongs in the
+  repo's own release job, which needs `permissions: id-token: write`.
+- Pack with `require-all: false` where a run lacks a platform (macOS builds only on main or a release) and smoke with
+  `skip-if-missing: true` on legs without a package.
+- Each package needs a trusted publisher, and **npm can configure one only on a package that exists**. So publish a
+  placeholder `0.0.1` of all six packages first (the five `<tool>-<os>-<cpu>` ones and the launcher), by hand, once. Then,
+  per package:
+
+  ```sh
+  npm trust github @nullean/<package> --file ci.yml --repo <owner/repo> --allow-publish
+  ```
+
+  Add `--env <name>` only when the caller's release job names an environment (judy's does: `release`); the policy and
+  the job must agree. Leave it out when the job has none.
+- Set the repository variable `NPM_PUBLISH` to `true` when every trusted publisher is in place. Until then the release
+  packs and uploads the packages and prints a notice, so it never pushes to nuget.org and then fails on npm.
+- Verify on the first release: `npm view <package> version`, the provenance badge on npmjs.com and `npm trust list`.
+
 ## 7. macOS and releases
 
 - **macOS runs on main only.** Pull requests test on Linux and Windows. Pushes to main add macOS. macOS runners are
