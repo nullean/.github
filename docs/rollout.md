@@ -116,6 +116,10 @@ the AOT pack job (the raw binary, apart from the `.nupkg`) and a smoke script th
   the job must agree. Leave it out when the job has none.
 - Set the repository variable `NPM_PUBLISH` to `true` when every trusted publisher is in place. Until then the release
   packs and uploads the packages and prints a notice, so it never pushes to nuget.org and then fails on npm.
+- The launcher forwards `SIGTERM` and `SIGHUP` to the native child and waits for it, so a tool that spawns long-lived
+  children (agent CLIs, MCP servers, docker) is not orphaned when a process manager or CI cancellation stops it. It
+  forwards `SIGINT` only without a terminal (a terminal's Ctrl-C already reaches the child). A repo picks this up by
+  bumping the `npm-pack` SHA; it needs no change to the repo's own files. `SIGKILL` of the launcher cannot be forwarded.
 - Verify on the first release: `npm view <package> version`, the provenance badge on npmjs.com and `npm trust list`.
 
 ## 7. macOS and releases

@@ -2,8 +2,9 @@
 // Launches the native __TOOL__ binary from the platform package that npm installed for this machine.
 "use strict";
 
-const { spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const os = require("node:os");
+const tty = require("node:tty");
 
 const platform = `${process.platform}-${process.arch}`;
 const supported = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"];
@@ -29,11 +30,38 @@ try {
   );
 }
 
-const result = spawnSync(binary, process.argv.slice(2), { stdio: "inherit" });
+// An async spawn, not spawnSync: spawnSync blocks the event loop, so node could not react to a signal and would die
+// on SIGTERM or SIGHUP with the native child still running, orphaned along with whatever the child started.
+const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
 
-if (result.error) fail(`cannot run ${binary}: ${result.error.message}`);
-if (result.signal) {
-  // Report the signal the way a shell does, so a caller sees the same exit status as for the binary itself.
-  process.exit(128 + (os.constants.signals[result.signal] || 0));
+child.on("error", (error) => {
+  // kill() can also emit an error; only a child that never started is a failure to run.
+  if (child.pid === undefined) fail(`cannot run ${binary}: ${error.message}`);
+});
+
+child.on("exit", (code, signal) => {
+  if (signal) {
+    // Report the signal the way a shell does, so a caller sees the same exit status as for the binary itself.
+    process.exit(128 + (os.constants.signals[signal] || 0));
+  }
+  process.exit(code === null ? 1 : code);
+});
+
+function forward(signal) {
+  // The child's reaction decides: node stays alive until the child exits, then exits with the child's status.
+  if (child.pid !== undefined) child.kill(signal);
 }
-process.exit(result.status === null ? 1 : result.status);
+
+// Termination signals go to the child. On Windows there are no POSIX signals: SIGHUP (console closed) and SIGBREAK
+// (Ctrl-Break) are the ones node reports, and kill() terminates the child. Node cannot receive SIGTERM there.
+const terminating = process.platform === "win32" ? ["SIGHUP", "SIGBREAK"] : ["SIGTERM", "SIGHUP"];
+for (const signal of terminating) process.on(signal, () => forward(signal));
+
+// Ctrl-C in a terminal sends SIGINT to the whole foreground process group, so the child already got one. Forwarding it
+// again would be a second SIGINT, which many CLIs treat as "force quit". Node still handles it, so it stays alive for
+// the child, and it forwards SIGINT only when none of stdin, stdout and stderr is a terminal: then the signal did not
+// come from a terminal's Ctrl-C. (isatty on the fd, not process.stdin, which would touch the child's shared stdin.)
+const fromTerminal = [0, 1, 2].some((fd) => tty.isatty(fd));
+process.on("SIGINT", () => {
+  if (!fromTerminal) forward("SIGINT");
+});

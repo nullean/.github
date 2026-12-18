@@ -41,7 +41,7 @@ jobs:
           done
           zizmor --min-severity medium "$tmp/.github/workflows"
       - name: scripts parse on bash
-        run: for s in scripts/*.sh; do bash -n "$s"; done
+        run: for s in scripts/*.sh tests/npm/*.sh; do bash -n "$s"; done
 
   # The npm composite actions, run on fake binaries: pack, assert the tarballs and manifests, install and smoke through
   # the launcher, and publish against a fake npm. tests/npm/assert.js holds the expected values.
@@ -245,3 +245,45 @@ jobs:
           actual="$(grep '^publish ' "$RUNNER_TEMP_DIR/on.log")"
           diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
           [ "$(grep -c '^view ' "$RUNNER_TEMP_DIR/on.log")" -eq 6 ]
+
+  # The launcher's signal handling, on the two platforms the native fake binaries run on. A SIGTERM or SIGHUP to the
+  # launcher must reach the child and not orphan it; Ctrl-C must still reach the child exactly once. Windows is not
+  # covered: the fake binary is a shell script, and Windows has no POSIX signals to forward.
+  npm-launcher-signals:
+    name: npm-launcher-signals (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lay out fake binaries
+        shell: bash
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: tests/npm/make-artifacts.sh "$RUNNER_TEMP_DIR/fx" Fake.Cli linux-x64 linux-arm64 osx-arm64
+      - name: Pack
+        uses: ./actions/npm-pack
+        with:
+          tool: fakecli
+          binary: Fake.Cli
+          scope: '@nullean-fixture'
+          version: 1.2.3
+          description: A fixture CLI.
+          repository: nullean/fixture
+          artifacts-path: ${{ runner.temp }}/fx
+          output-path: ${{ runner.temp }}/out
+          require-all: 'false'
+      - name: Check the signal handling through the launcher
+        uses: ./actions/npm-smoke
+        with:
+          tool: fakecli
+          scope: '@nullean-fixture'
+          packages-path: ${{ runner.temp }}/out
+          smoke-script: tests/npm/signals.sh
