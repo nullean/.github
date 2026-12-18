@@ -1,0 +1,81 @@
+name: npm-smoke
+description: >-
+  Install the packed npm packages the way a user does, on this runner, and run the repository's smoke script through
+  the launcher. Installs the platform package of this runner's os and cpu plus the launcher into a fresh project
+  outside the checkout, then runs `<smoke-script> node <absolute launcher path>`. Needs node and npm on the PATH and the
+  repository checked out (for the smoke script).
+inputs:
+  tool:
+    description: The npm bin name, as given to npm-pack.
+    required: true
+  scope:
+    description: The npm scope, with its @.
+    required: false
+    default: '@nullean'
+  packages-path:
+    description: Folder holding the .tgz files npm-pack wrote; absolute, or relative to the workspace.
+    required: true
+  smoke-script:
+    description: >-
+      The smoke script, relative to the workspace or absolute. It receives the command that runs the tool as its
+      arguments (`node <absolute launcher path>`), and must run that command with the tool's own arguments, the way
+      judy's build/smoke-cli.sh does.
+    required: true
+  skip-if-missing:
+    description: >-
+      `true` passes with a notice when no tarball exists for this runner's platform (a pack made with require-all
+      false). `false` fails.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # Outside the checkout, in a fresh project: only the tarballs of this runner's platform and the launcher install.
+    - name: Install and run
+      shell: bash
+      env:
+        NPM_TOOL: ${{ inputs.tool }}
+        NPM_SCOPE: ${{ inputs.scope }}
+        PACKAGES: ${{ inputs.packages-path }}
+        SMOKE_SCRIPT: ${{ inputs.smoke-script }}
+        SKIP_IF_MISSING: ${{ inputs.skip-if-missing }}
+      run: |
+        set -euo pipefail
+        # Git Bash on Windows: work in POSIX paths, and hand node and the smoke script a mixed one.
+        to_posix() { if [ "$RUNNER_OS" = "Windows" ]; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
+        temp="$(to_posix "$RUNNER_TEMP")"
+        packages="$(to_posix "$PACKAGES")"
+        packages="$(cd "$packages" && pwd)"
+        script="$(to_posix "$SMOKE_SCRIPT")"
+        case "$script" in /*) ;; *) script="$(to_posix "$GITHUB_WORKSPACE")/$script" ;; esac
+        [ -f "$script" ] || { echo "::error::no smoke script at $script"; exit 1; }
+
+        # npm names a scoped tarball <scope without @>-<name>-<version>.tgz
+        stem="${NPM_SCOPE#@}-$NPM_TOOL"
+        platform="$(node -p 'process.platform + "-" + process.arch')"
+        leaf=""
+        for f in "$packages/$stem-$platform"-[0-9]*.tgz; do [ -f "$f" ] && leaf="$f"; done
+        if [ -z "$leaf" ]; then
+          if [ "$SKIP_IF_MISSING" = "true" ]; then
+            echo "::notice::no $NPM_SCOPE/$NPM_TOOL-$platform package was packed, so there is nothing to smoke on this runner"
+            exit 0
+          fi
+          echo "::error::no $NPM_SCOPE/$NPM_TOOL-$platform tarball in $packages"
+          exit 1
+        fi
+        main=""
+        for f in "$packages/$stem"-[0-9]*.tgz; do [ -f "$f" ] && main="$f"; done
+        [ -n "$main" ] || { echo "::error::no $NPM_SCOPE/$NPM_TOOL launcher tarball in $packages"; exit 1; }
+
+        project="$temp/npm-smoke-project"
+        rm -rf "$project"
+        mkdir -p "$project"
+        cd "$project"
+        npm init -y > /dev/null
+        # npm refuses a platform package that names another os or cpu when it is a direct argument, so name this one.
+        npm install --no-audit --no-fund "$leaf" "$main"
+        ls "node_modules/$NPM_SCOPE"
+        # The smoke script changes directory, so the launcher path must be absolute.
+        launcher="$PWD/node_modules/$NPM_SCOPE/$NPM_TOOL/bin/$NPM_TOOL.js"
+        if [ "$RUNNER_OS" = "Windows" ]; then launcher="$(cygpath -m "$launcher")"; fi
+        "$script" node "$launcher"

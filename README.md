@@ -15,6 +15,8 @@ put them there.
 | `release.yml` | the `release` job in `ci.yml`, on `release: published` | optional per-RID assets onto the release, then packs at the tag and uploads the packages as an artifact |
 | `actions/nuget-publish` | a step in the caller's own `publish` job | NuGet trusted publishing push, then appends public API reports to the notes (a composite action, so the token names the caller's `ci.yml`) |
 
+| `actions/npm-pack`, `actions/npm-smoke`, `actions/npm-publish` | steps in the caller's own jobs | pack a native CLI for npm, install and smoke-test it the way a user does, and publish it with trusted publishing (composite actions, see below) |
+
 Callers pin these by commit SHA. Dependabot's `github-actions` updates bump the pin.
 
 ## Releasing
@@ -30,6 +32,56 @@ its own does nothing.
 nuget.org's trusted publishing policies name `ci.yml` and check the token's `job_workflow_ref`, so the push must run
 in a job of the repo's own `ci.yml`: the reusable `release.yml` only packs, and the repo's `publish` job pushes with the
 `actions/nuget-publish` composite action (composite actions keep the caller's workflow ref).
+
+## Shipping a native CLI on npm (`actions/npm-*`)
+
+A CLI that ships as a native AOT binary per RID also ships on npm, as esbuild and Biome do: one `<scope>/<tool>-<os>-<cpu>`
+package per binary (with `os`, `cpu` and `libc` set, so npm installs only the one for the machine), and `<scope>/<tool>`,
+a small Node launcher that starts it. Three composite actions do the packaging, in the caller's own jobs. They need node
+and npm on the PATH (mise or `setup-node`).
+
+```yaml
+# in the job that holds the `binary-cli-<rid>` artifacts (one folder per RID, each with the binary)
+- uses: actions/download-artifact@<sha> # vX.Y.Z
+  with: { pattern: binary-cli-*, path: binaries }
+- uses: nullean/.github/actions/npm-pack@<sha> # vX.Y.Z
+  with:
+    tool: judy
+    binary: judy
+    version: ${{ steps.version.outputs.version }}   # the MinVer version
+    description: judy measures search quality as a native binary.
+    readme: npm/judy/README.md
+# then upload `npm/*.tgz` as the `npm-packages` artifact
+
+# smoke job, on a runner of each platform, after downloading `npm-packages` into $RUNNER_TEMP/npm
+- uses: nullean/.github/actions/npm-smoke@<sha> # vX.Y.Z
+  with:
+    tool: judy
+    packages-path: ${{ runner.temp }}/npm
+    smoke-script: build/smoke-cli.sh
+
+# release job (after nuget-publish), `permissions: id-token: write`; the same job as the NuGet push, in ci.yml
+- uses: nullean/.github/actions/npm-publish@<sha> # vX.Y.Z
+  with:
+    tool: judy
+    packages-path: npm
+    enabled: ${{ vars.NPM_PUBLISH == 'true' }}
+```
+
+| Action | Inputs (required in bold) |
+|---|---|
+| `npm-pack` | **`tool`** (npm bin name: `judy`, `silk`, `mermaider`), **`binary`** (file name per RID without `.exe`), **`version`**, **`description`** (of the launcher), `scope` (`@nullean`), `artifacts-path` (`binaries`), `artifact-prefix` (`binary-cli-`), `output-path` (`npm`), `require-all` (`true`: a RID without a binary fails; `false`: pack without that platform package and leave it out of the launcher's `optionalDependencies`), `extra` (lines of `<rid>=<file name>`: files from that RID's artifact folder that ride in `bin/` next to the binary, for a future shared library), `readme`, `homepage`, `license` (`MIT`), `repository` (`owner/repo`, default the caller) |
+| `npm-smoke` | **`tool`**, **`packages-path`**, **`smoke-script`** (run as `<script> node <absolute launcher path>`), `scope`, `skip-if-missing` (`false`: pass with a notice when no package was packed for this runner) |
+| `npm-publish` | **`tool`**, **`packages-path`**, `scope`, `enabled` (pass `${{ vars.NPM_PUBLISH == 'true' }}`; off prints a notice and publishes nothing) |
+
+`npm-publish` publishes the platform packages first and the launcher last, skips a version the registry already has (so
+a re-run finishes a half-done release), and runs `npm publish --access public --provenance`. It holds no token. Like
+`nuget-publish` it is a composite action and not a reusable workflow: npm's trusted publisher names the workflow file in
+the OIDC token, and only a composite action leaves that the caller's `ci.yml`. [docs/rollout.md](docs/rollout.md) has the
+one-time setup per package.
+
+`tests/npm/` and the `npm-actions` job in `self-check.yml` pack fake binaries, assert the tarballs and manifests, install
+and smoke them, and run the publish order against a fake npm.
 
 ## Files every repo carries (`template/`)
 
